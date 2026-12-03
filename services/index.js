@@ -212,16 +212,14 @@ class UrlConversionService {
 	async handlePixivEmbed(channel, data, originalMessage) {
 		let currentPage = 0;
 
-		const createEmbed = (page) => {
+		const createPagePayload = (page) => {
 			const embed = new EmbedBuilder()
 				.setColor(0x0099FF)
 				.setTitle(data.title)
 				.setURL(data.url)
 				.setAuthor({ name: `🧑‍🎨 ${data.author}`, url: data.authorUrl })
 				.setImage(data.imageUrls[page])
-				.setFooter({
-					text: `Page ${page + 1} of ${data.pageCount}`,
-				});
+				.setFooter({ text: `Page ${page + 1} of ${data.pageCount}` });
 
 			if (data.description) {
 				const cleanedDescription = data.description.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '');
@@ -232,7 +230,10 @@ class UrlConversionService {
 				{ name: '⭐ 收藏', value: data.bookmarkCount.toString(), inline: true },
 			);
 
-			return embed;
+			return {
+				embeds: [embed],
+				components: data.pageCount > 1 ? [createActionRow(page)] : [],
+			};
 		};
 
 		const createActionRow = (page) => {
@@ -251,12 +252,7 @@ class UrlConversionService {
 				);
 		};
 
-		const messagePayload = {
-			embeds: [createEmbed(currentPage)],
-			components: data.pageCount > 1 ? [createActionRow(currentPage)] : [],
-		};
-
-		const sentMessage = await channel.send(messagePayload);
+		const sentMessage = await channel.send(createPagePayload(currentPage));
 
 		if (data.pageCount <= 1) {
 			return sentMessage;
@@ -265,24 +261,31 @@ class UrlConversionService {
 		const collector = sentMessage.createMessageComponentCollector({
 			time: 300000,
 		});
+		let pageLoading = false;
 
 		collector.on('collect', async interaction => {
 			if (interaction.user.id !== originalMessage.author.id) {
-				await interaction.reply({ content: 'You cannot control this embed.', ephemeral: true });
+				await interaction.reply({ content: 'You cannot control this embed.', ephemeral: true }).catch(console.error);
 				return;
 			}
 
-			if (interaction.customId === 'prev_page') {
-				currentPage--;
-			}
-			else if (interaction.customId === 'next_page') {
-				currentPage++;
+			const page = currentPage + (interaction.customId === 'prev_page' ? -1 : 1);
+			if (pageLoading || page < 0 || page >= data.pageCount) {
+				await interaction.deferUpdate().catch(console.error);
+				return;
 			}
 
-			await interaction.update({
-				embeds: [createEmbed(currentPage)],
-				components: [createActionRow(currentPage)],
-			});
+			pageLoading = true;
+			try {
+				await interaction.update(createPagePayload(page));
+				currentPage = page;
+			}
+			catch (error) {
+				console.error('Failed to change Pixiv page:', error);
+			}
+			finally {
+				pageLoading = false;
+			}
 		});
 
 		collector.on('end', () => {

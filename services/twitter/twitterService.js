@@ -49,8 +49,8 @@ class TwitterService {
 			};
 		}
 
-		const { imageUrls, videoLinks } = await getTweetMedia(tweetData, url);
-		const text = videoLinks.join('\n') || undefined;
+		const { imageUrls, previewLinks } = await getTweetMedia(tweetData, url);
+		const text = previewLinks.join('\n') || undefined;
 		const embeds = await createTweetEmbed(tweetData, url, imageUrls);
 		const cards = buildTweetCards(embeds);
 		return { type: cards ? 'cards' : 'embeds', text, content: cards ?? embeds };

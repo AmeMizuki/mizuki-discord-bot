@@ -1,5 +1,10 @@
 const axios = require('axios');
 
+function proxyImageUrl(url) {
+	const prefix = 'https://i.pximg.net/';
+	return url?.startsWith(prefix) ? `https://www.phixiv.net/i/${url.slice(prefix.length)}` : null;
+}
+
 class PixivService {
 	constructor() {
 		this.urlRegex = /https?:\/\/(?:www\.)?pixiv\.net\/(?:en\/)?artworks\/(\d+)/g;
@@ -44,11 +49,13 @@ class PixivService {
 			});
 			const pages = pagesResponse.data.body;
 
-			const imageUrls = pages.map(page => (page.urls.regular || page.urls.original).replace('i.pximg.net', 'i.pixiv.re'));
-
-			const pageCount = illustData.pageCount > 0 ? illustData.pageCount : 1;
-			if (pageCount === 1 && imageUrls.length === 0) {
-				imageUrls.push(illustData.urls.original.replace('i.pximg.net', 'i.pixiv.re'));
+			const imageUrls = pages.map(page => proxyImageUrl(page.urls.regular || page.urls.original)).filter(Boolean);
+			if (imageUrls.length === 0) {
+				const imageUrl = proxyImageUrl(illustData.urls?.regular || illustData.urls?.original);
+				if (!imageUrl) {
+					return this.fallback(url);
+				}
+				imageUrls.push(imageUrl);
 			}
 
 			return {
@@ -60,7 +67,7 @@ class PixivService {
 					authorUrl: `https://www.pixiv.net/users/${illustData.userId}`,
 					url: url,
 					imageUrls: imageUrls,
-					pageCount: pageCount,
+					pageCount: imageUrls.length,
 					bookmarkCount: illustData.bookmarkCount,
 				},
 			};

@@ -2,6 +2,10 @@
 
 [繁體中文](CHANGELOG.zh-TW.md) | [English](CHANGELOG.md)
 
+### Version 1.11.5 (2026-12-03)
+*   **Fix:** Pixiv embeds and page controls show artwork using images fetched by Discord from Phixiv, without transferring image files through the bot host.
+*   **Fix:** If FixupX cannot supply an animated image, the bot sends an indexed FixVX post link so Discord can generate its native preview. Regular video previews are unchanged.
+
 ### Version 1.11.4 (2026-11-19)
 *   **Fix:** In multi-image Components V2 tweet cards, the author link broke when the display name contained emoji. Only the `@handle` is linked now; the display name follows as plain text.
 *   **Change:** Tweet embeds and Components V2 tweet cards no longer show the 🔗 Source line. In Components V2 cards, the footer (bot avatar/name and posting time) now sits below the image gallery, matching the embed layout. Video preview links are unchanged.

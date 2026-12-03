@@ -1,5 +1,14 @@
+const axios = require('axios');
 const { EmbedBuilder } = require('discord.js');
 const { createTranslatedTweetEmbed } = require('../../utils/embedBuilder');
+
+const IMAGE_URL = /^[^?#]*\.(?:gif|webp)(?:[?#]|$)/i;
+const IMAGE_CDN_URL = /^https:\/\/(?:(?:pbs|video)\.twimg\.com|media\.fxtwitter\.com|gifs\.vxtwitter\.com)\//i;
+const X_GIF_VIDEO_URL = /^https:\/\/video\.twimg\.com\/tweet_video\/[^/?#]+\.mp4(?:[?#]|$)/i;
+
+function isGif(media) {
+	return media.type === 'gif' || media.type === 'animated_gif' || X_GIF_VIDEO_URL.test(media.url);
+}
 
 // Matches twitter.com/x.com and their FxEmbed mirrors, with or without a handle
 // (`/user/status/1`, `/i/web/status/1`, `/status/1`, `/user/status/1/ja`).
@@ -108,61 +117,83 @@ async function fetchTranslatedTweet(tweetId, language) {
 	}
 }
 
-// fixupx serves an animated WebP for each indexed GIF; returns its final URL or null.
-async function getAnimatedPreviewUrl(originalUrl, mediaNumber = 1) {
-	const tweet = parseTweetUrl(originalUrl);
-	if (!tweet) {
-		return null;
-	}
-
-	const previewUrl = `https://d.fixupx.com/${tweet.screenName || 'i'}/status/${tweet.tweetId}/video/${mediaNumber}`;
+async function probeAnimatedImage(url) {
 	try {
-		const { default: fetch } = await import('node-fetch');
-		const response = await fetch(previewUrl, {
+		const response = await axios.get(url, {
+			responseType: 'stream',
 			timeout: 5000,
+			signal: AbortSignal.timeout(5000),
+			validateStatus: status => status === 200 || status === 206,
 			headers: {
 				'User-Agent': 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)',
-				Range: 'bytes=0-127',
+				Range: 'bytes=0-20',
 			},
 		});
-		if (!response.ok || !(response.headers.get('content-type') || '').includes('webp')) {
+
+		const type = response.headers['content-type']?.split(';', 1)[0].trim().toLowerCase();
+		const length = type === 'image/gif' ? 6 : type === 'image/webp' ? 21 : 0;
+		if (length === 0) {
+			response.data.destroy();
 			return null;
 		}
-		const header = Buffer.from(await response.arrayBuffer());
-		return isAnimatedWebp(header) ? response.url : null;
+
+		const header = Buffer.alloc(length);
+		let offset = 0;
+		for await (const chunk of response.data) {
+			offset += chunk.copy(header, offset);
+			if (offset === length) break;
+		}
+		if (offset < length) return null;
+
+		const valid = type === 'image/gif'
+			? /^GIF8[79]a$/.test(header.toString('ascii'))
+			: header.toString('ascii', 0, 4) === 'RIFF'
+				&& header.toString('ascii', 8, 16) === 'WEBPVP8X'
+				&& (header[20] & 0x02) !== 0;
+		return valid ? response.request?.res?.responseUrl || url : null;
 	}
 	catch (error) {
-		console.warn(`Fixupx animated preview probe failed, falling back to video: ${error.message}`);
+		error.response?.data?.destroy();
 		return null;
 	}
 }
 
-// A still WebP means fixupx's animated preview failed.
-function isAnimatedWebp(bytes) {
-	return bytes.length >= 12
-		&& bytes.subarray(0, 4).toString('latin1') === 'RIFF'
-		&& bytes.subarray(8, 12).toString('latin1') === 'WEBP'
-		&& bytes.includes('ANIM');
+async function getAnimatedPreviewUrl(originalUrl, mediaNumber = 1) {
+	const tweet = originalUrl && parseTweetUrl(originalUrl);
+	if (!tweet) return null;
+	return probeAnimatedImage(`https://d.fixupx.com/${tweet.screenName || 'i'}/status/${tweet.tweetId}/video/${mediaNumber}`);
 }
 
 async function getTweetMedia(tweetData, originalUrl) {
 	const imageUrls = (tweetData?.media?.photos || []).map(photo => photo.url);
-	const videoLinks = [];
+	const previewLinks = [];
 	for (const [index, video] of (tweetData?.media?.videos || []).entries()) {
-		if (!video.url) continue;
-		let imageUrl = /\.(?:gif|webp)(?:[?#]|$)/i.test(video.url) ? video.url : null;
-		if (!imageUrl && (video.type === 'gif' || video.type === 'animated_gif')) {
-			// Fixupx indexes all media, including photos, rather than just videos.
-			const mediaIndex = tweetData.media.all?.findIndex(media => media.url === video.url) ?? index;
-			imageUrl = await getAnimatedPreviewUrl(originalUrl, (mediaIndex < 0 ? index : mediaIndex) + 1);
+		const isImageUrl = IMAGE_URL.test(video.url);
+		if (!isImageUrl && !isGif(video)) {
+			if (video.url) previewLinks.push(`[Preview](${video.url})`);
+			continue;
 		}
-		if (imageUrl) imageUrls.push(imageUrl);
-		else videoLinks.push(`[Preview](${video.url})`);
+
+		// FixupX indexes all media, including photos, rather than just videos.
+		const mediaIndex = tweetData.media.all?.findIndex(media => media === video || (video.url && media.url === video.url)) ?? -1;
+		const mediaNumber = (mediaIndex < 0 ? index : mediaIndex) + 1;
+		const imageUrl = (isImageUrl && IMAGE_CDN_URL.test(video.url) && await probeAnimatedImage(video.url))
+			|| await getAnimatedPreviewUrl(originalUrl, mediaNumber);
+		if (imageUrl) {
+			imageUrls.push(imageUrl);
+		}
+		else {
+			const tweet = originalUrl && parseTweetUrl(originalUrl);
+			if (tweet) {
+				// Let Discord unfurl FixVX's post URL, not its media redirect.
+				previewLinks.push(`https://fixvx.com/${tweet.screenName || 'i'}/status/${tweet.tweetId}/${mediaNumber}`);
+			}
+		}
 	}
-	return { imageUrls, videoLinks };
+	return { imageUrls, previewLinks };
 }
 
-// Translation text stays in the first embed; animations use images before falling back to Preview links.
+// Translation text stays in the first embed; GIFs and regular video previews use separate paths.
 async function buildTranslatedTweetMessage(tweetId, language) {
 	const translatedTweet = await fetchTranslatedTweet(tweetId, language);
 	const translatedText = translatedTweet?.translation?.text;
@@ -187,10 +218,10 @@ async function buildTranslatedTweetMessage(tweetId, language) {
 	const embed = await createTranslatedTweetEmbed({ ...translatedTweet, text: translatedText }, translatedTweet.url, quote);
 	const embeds = [embed];
 	let firstPhoto = true;
-	const videoLinks = [];
+	const previewLinks = [];
 	for (const [tweet, url] of [[translatedTweet, translatedTweet.url], [quote, quote?.url || translatedTweet.url]]) {
 		const media = await getTweetMedia(tweet, url);
-		videoLinks.push(...media.videoLinks);
+		previewLinks.push(...media.previewLinks);
 		const { imageUrls } = media;
 		for (const imageUrl of imageUrls) {
 			const imageEmbed = firstPhoto ? embed : new EmbedBuilder().setColor(embed.data.color);
@@ -199,7 +230,7 @@ async function buildTranslatedTweetMessage(tweetId, language) {
 			firstPhoto = false;
 		}
 	}
-	return { text: videoLinks.join('\n') || undefined, embeds };
+	return { text: previewLinks.join('\n') || undefined, embeds };
 }
 
 async function fetchTweetData(tweetId) {
@@ -217,7 +248,8 @@ async function fetchTweetData(tweetId) {
 					tweet.media &&
 					tweet.media.videos &&
 					tweet.media.videos.length > 0 &&
-					!tweet.media.videos[0].url
+					!tweet.media.videos[0].url &&
+					!isGif(tweet.media.videos[0])
 				) {
 					console.warn(`Fxtwitter API failed to provide video URL for tweet ID: ${tweetId}. Trying vxtwitter.`);
 					throw new Error('Fxtwitter video link is missing');
