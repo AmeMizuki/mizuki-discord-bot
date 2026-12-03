@@ -1,10 +1,12 @@
 const axios = require('axios');
+const cheerio = require('cheerio');
 const { EmbedBuilder } = require('discord.js');
 const { createTranslatedTweetEmbed } = require('../../utils/embedBuilder');
 
 const IMAGE_URL = /^[^?#]*\.(?:gif|webp)(?:[?#]|$)/i;
 const IMAGE_CDN_URL = /^https:\/\/(?:(?:pbs|video)\.twimg\.com|media\.fxtwitter\.com|gifs\.vxtwitter\.com)\//i;
 const X_GIF_VIDEO_URL = /^https:\/\/video\.twimg\.com\/tweet_video\/[^/?#]+\.mp4(?:[?#]|$)/i;
+const DISCORD_USER_AGENT = 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)';
 
 function isGif(media) {
 	return media.type === 'gif' || media.type === 'animated_gif' || X_GIF_VIDEO_URL.test(media.url);
@@ -125,7 +127,7 @@ async function probeAnimatedImage(url) {
 			signal: AbortSignal.timeout(5000),
 			validateStatus: status => status === 200 || status === 206,
 			headers: {
-				'User-Agent': 'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)',
+				'User-Agent': DISCORD_USER_AGENT,
 				Range: 'bytes=0-20',
 			},
 		});
@@ -164,6 +166,25 @@ async function getAnimatedPreviewUrl(originalUrl, mediaNumber = 1) {
 	return probeAnimatedImage(`https://d.fixupx.com/${tweet.screenName || 'i'}/status/${tweet.tweetId}/video/${mediaNumber}`);
 }
 
+async function getFixVxImageUrl(originalUrl, mediaNumber) {
+	const tweet = originalUrl && parseTweetUrl(originalUrl);
+	if (!tweet) return null;
+
+	try {
+		const { data } = await axios.get(`https://fixvx.com/${tweet.screenName || 'i'}/status/${tweet.tweetId}/${mediaNumber}`, {
+			timeout: 5000,
+			signal: AbortSignal.timeout(5000),
+			headers: { 'User-Agent': DISCORD_USER_AGENT },
+		});
+		// Use the image FixVX gives Discord, not the source MP4 or the post URL.
+		const imageUrl = cheerio.load(data)('meta[property="og:image"]').attr('content');
+		return imageUrl && new URL(imageUrl).protocol === 'https:' ? imageUrl : null;
+	}
+	catch {
+		return null;
+	}
+}
+
 async function getTweetMedia(tweetData, originalUrl) {
 	const imageUrls = (tweetData?.media?.photos || []).map(photo => photo.url);
 	const previewLinks = [];
@@ -178,17 +199,9 @@ async function getTweetMedia(tweetData, originalUrl) {
 		const mediaIndex = tweetData.media.all?.findIndex(media => media === video || (video.url && media.url === video.url)) ?? -1;
 		const mediaNumber = (mediaIndex < 0 ? index : mediaIndex) + 1;
 		const imageUrl = (isImageUrl && IMAGE_CDN_URL.test(video.url) && await probeAnimatedImage(video.url))
-			|| await getAnimatedPreviewUrl(originalUrl, mediaNumber);
-		if (imageUrl) {
-			imageUrls.push(imageUrl);
-		}
-		else {
-			const tweet = originalUrl && parseTweetUrl(originalUrl);
-			if (tweet) {
-				// Let Discord unfurl FixVX's post URL, not its media redirect.
-				previewLinks.push(`https://fixvx.com/${tweet.screenName || 'i'}/status/${tweet.tweetId}/${mediaNumber}`);
-			}
-		}
+			|| await getAnimatedPreviewUrl(originalUrl, mediaNumber)
+			|| await getFixVxImageUrl(originalUrl, mediaNumber);
+		if (imageUrl) imageUrls.push(imageUrl);
 	}
 	return { imageUrls, previewLinks };
 }
